@@ -63,6 +63,7 @@ export type SwapOptions = Omit<RouterSwapOptions, 'inputTokenPermit'> & {
   urVersion?: UniversalRouterVersion // Universal Router version for encoding (defaults to V2_0 for backward compatibility)
   tokenTransferMode?: TokenTransferMode // How input tokens are transferred to the UR (defaults to Permit2). ApproveProxy uses the SwapProxy contract.
   chainId?: number // Required when tokenTransferMode is ApproveProxy, used to resolve UR address for the proxy
+  v4PreSettledInput?: boolean // For pure V4 routes, settle input before swap and refund unused exact-output input.
 }
 
 /** Map from UniversalRouterVersion to v4-sdk's URVersion for v4 planner calls */
@@ -494,8 +495,6 @@ function addV4Swap<TInput extends Currency, TOutput extends Currency>(
   const perHopSlippage = maxHopSlippage?.map((s) => BigNumber.from(s)) ?? []
 
   const v4Planner = new V4Planner()
-  v4Planner.addTrade(trade, slippageToleranceOnSwap, perHopSlippage, toURVersion(options.urVersion))
-  v4Planner.addSettle(trade.route.pathInput, payerIsUser)
 
   // Handle split route output consistency:
   // - If output is ETH and some routes output WETH: force all to output WETH, then unwrap
@@ -516,10 +515,55 @@ function addV4Swap<TInput extends Currency, TOutput extends Currency>(
     }
   }
 
-  v4Planner.addTake(
-    pathOutputForTake,
-    routerMustCustody ? ROUTER_AS_RECIPIENT : options.recipient ?? SENDER_AS_RECIPIENT
-  )
+  const swapRecipient = routerMustCustody ? ROUTER_AS_RECIPIENT : options.recipient ?? SENDER_AS_RECIPIENT
+
+  if (!options.v4PreSettledInput) {
+    v4Planner.addTrade(trade, slippageToleranceOnSwap, perHopSlippage, toURVersion(options.urVersion))
+    v4Planner.addSettle(trade.route.pathInput, payerIsUser)
+    v4Planner.addTake(pathOutputForTake, swapRecipient)
+    planner.addCommand(CommandType.V4_SWAP, [v4Planner.finalize()])
+    return
+  }
+
+  const maximumAmountIn = BigNumber.from(trade.maximumAmountIn(options.slippageTolerance).quotient.toString())
+  const urVersion = toURVersion(options.urVersion)
+  const swapPath = encodeV4RouteToPath(trade.route, tradeType === TradeType.EXACT_OUTPUT)
+
+  v4Planner.addSettle(trade.route.pathInput, payerIsUser, maximumAmountIn)
+
+  if (tradeType === TradeType.EXACT_INPUT) {
+    v4Planner.addAction(
+      Actions.SWAP_EXACT_IN,
+      [
+        {
+          currencyIn: getCurrencyAddress(trade.route.pathInput),
+          path: swapPath,
+          ...(isAtLeastV2_1_1(options.urVersion) && { maxHopSlippage: perHopSlippage }),
+          amountIn: 0,
+          amountOutMinimum: slippageToleranceOnSwap ? trade.minimumAmountOut(slippageToleranceOnSwap).quotient.toString() : 0,
+        },
+      ],
+      urVersion
+    )
+    v4Planner.addTake(pathOutputForTake, swapRecipient)
+  } else {
+    v4Planner.addAction(
+      Actions.SWAP_EXACT_OUT,
+      [
+        {
+          currencyOut: getCurrencyAddress(trade.route.pathOutput),
+          path: swapPath,
+          ...(isAtLeastV2_1_1(options.urVersion) && { maxHopSlippage: perHopSlippage }),
+          amountOut: trade.outputAmount.quotient.toString(),
+          amountInMaximum: maximumAmountIn.toString(),
+        },
+      ],
+      urVersion
+    )
+    v4Planner.addTake(pathOutputForTake, swapRecipient, BigNumber.from(trade.outputAmount.quotient.toString()))
+    v4Planner.addTake(trade.route.pathInput, payerIsUser ? swapRecipient : ROUTER_AS_RECIPIENT)
+  }
+
   planner.addCommand(CommandType.V4_SWAP, [v4Planner.finalize()])
 }
 

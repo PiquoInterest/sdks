@@ -190,7 +190,14 @@ export function makeV3Pool(tokenA: Token, tokenB: Token, fee: FeeAmount = FeeAmo
   return new Pool(tokenA, tokenB, fee, encodeSqrtRatioX96(1, 1), liquidity, 0, ticks)
 }
 
-export function makeV4Pool(tokenA: Currency, tokenB: Currency, fee: FeeAmount = FeeAmount.MEDIUM): V4Pool {
+export function makeV4Pool(
+  tokenA: Currency,
+  tokenB: Currency,
+  feeOrHooks: FeeAmount | string = FeeAmount.MEDIUM,
+  hooks: string = ZERO_ADDRESS
+): V4Pool {
+  const fee = typeof feeOrHooks === 'string' ? FeeAmount.MEDIUM : feeOrHooks
+  const poolHooks = typeof feeOrHooks === 'string' ? feeOrHooks : hooks
   const liquidity = JSBI.BigInt(ethers.utils.parseEther('1000000').toString())
   const tickSpacing = 60
   const ticks = [
@@ -201,7 +208,7 @@ export function makeV4Pool(tokenA: Currency, tokenB: Currency, fee: FeeAmount = 
       liquidityGross: liquidity,
     },
   ]
-  return new V4Pool(tokenA, tokenB, fee, tickSpacing, ZERO_ADDRESS, encodeSqrtRatioX96(1, 1), liquidity, 0, ticks)
+  return new V4Pool(tokenA, tokenB, fee, tickSpacing, poolHooks, encodeSqrtRatioX96(1, 1), liquidity, 0, ticks)
 }
 
 export function parseCommands(calldata: string) {
